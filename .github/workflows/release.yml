@@ -1,0 +1,57 @@
+name: Release CacheBuster
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cachebuster-main-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository_id == '1493465973' && !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and test
+        run: .\build.ps1 -Test -BuildNumber $env:GITHUB_RUN_NUMBER
+
+      - name: Publish the tested main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "1.1.$env:GITHUB_RUN_NUMBER"
+          $exe = (Resolve-Path -LiteralPath '.\dist\CacheBuster.exe').Path
+          if ([Reflection.AssemblyName]::GetAssemblyName($exe).Version -ne [version]"$version.0") {
+            throw "Expected CacheBuster $version.0"
+          }
+
+          # Never reuse a tag or let a retried run replace a newer release.
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/tags" --paginate --jq '.[].name'
+          if ($LASTEXITCODE) { throw 'Could not check release tags' }
+          foreach ($tag in $tags) {
+            if ($tag -match '^v(\d+\.\d+\.\d+)$' -and [version]$Matches[1] -ge [version]$version) {
+              Write-Host "Skipping v$version because $tag already exists."
+              exit 0
+            }
+          }
+
+          $head = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq '.sha'
+          if ($LASTEXITCODE) { throw 'Could not check main' }
+          if ($head -ne $env:GITHUB_SHA) {
+            Write-Host 'Skipping a superseded main commit.'
+            exit 0
+          }
+
+          gh release create "v$version" $exe --target $env:GITHUB_SHA --latest --title "CacheBuster $version" --notes "Built and tested from main at $env:GITHUB_SHA."
